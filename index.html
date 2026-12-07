@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI VTuber</title>
+<style>
+  :root { --bg1:#1b1f2a; --bg2:#2d2347; --ink:#f2efe6; --accent:#ffc857; }
+  html, body { margin:0; height:100%; overflow:hidden; background:linear-gradient(var(--bg1), var(--bg2)); color:var(--ink); font-family:system-ui, sans-serif; }
+  canvas { position:fixed; inset:0; width:100%; height:100%; }
+  #bar { position:fixed; top:8px; left:8px; right:8px; display:flex; gap:8px; z-index:2; }
+  #bar input { flex:1; min-width:0; font-size:18px; padding:8px 12px; border-radius:8px; border:0; }
+  #bar button { font-size:18px; padding:8px 12px; border-radius:8px; border:0; background:var(--accent); }
+  #status { position:fixed; top:56px; left:12px; font-size:14px; color:var(--accent); z-index:2; }
+  #sub { position:fixed; left:12px; right:12px; bottom:20px; text-align:center; z-index:2; text-shadow:0 2px 6px #000; }
+  #sub small { display:block; opacity:.7; font-size:15px; margin-bottom:4px; }
+  #sub b { font-size:24px; line-height:1.25; }
+</style>
+</head>
+<body>
+<div id="bar"><input id="nick" placeholder="ник стримера" autocapitalize="off"><button id="go">Подключить</button><button id="test">Тест</button></div>
+<div id="status">Не подключено</div>
+<div id="sub"></div>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.1/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.1/examples/jsm/",
+  "@pixiv/three-vrm": "https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@2.1.0/lib/three-vrm.module.min.js"
+} }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+
+const $ = (id) => document.getElementById(id);
+const setStatus = (t) => ($('status').textContent = t);
+
+// ---- Сцена ----
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 20);
+camera.position.set(0, 1.3, 2.4);
+camera.lookAt(0, 1.25, 0);
+scene.add(new THREE.AmbientLight(0xffffff, 1.1));
+const sun = new THREE.DirectionalLight(0xffffff, 1.6); sun.position.set(1, 2, 2); scene.add(sun);
+function resize() { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }
+addEventListener('resize', resize); resize();
+
+// ---- Загрузка модели ----
+let vrm = null;
+const loader = new GLTFLoader();
+loader.register((p) => new VRMLoaderPlugin(p));
+setStatus('Загружаю модель…');
+loader.load('/model.vrm', (g) => {
+  vrm = g.userData.vrm;
+  VRMUtils.rotateVRM0(vrm);               // модели VRM 0.x смотрят в обратную сторону
+  scene.add(vrm.scene);
+  const h = vrm.humanoid;                 // опускаем руки из T-позы
+  h.getNormalizedBoneNode('leftUpperArm').rotation.z = -1.3;
+  h.getNormalizedBoneNode('rightUpperArm').rotation.z = 1.3;
+  setStatus('Модель загружена. Введи ник и нажми «Подключить»');
+}, undefined, () => setStatus('Не удалось загрузить model.vrm (файл есть на GitHub?)'));
+
+// ---- Эмоции, моргание, рот ----
+const EMO = { joy: 'happy', fun: 'relaxed', sorrow: 'sad', angry: 'angry' };
+let emotion = null, speaking = false, nextBlink = 2, blinkT = -1;
+const VOW = ['aa', 'ih', 'ou', 'ee', 'oh'];
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = clock.getDelta(), t = clock.elapsedTime;
+  if (!vrm) return renderer.render(scene, camera);
+  const ex = vrm.expressionManager;
+  // эмоция плавно включается/выключается
+  for (const k of Object.values(EMO)) {
+    const target = (emotion && EMO[emotion] === k && speaking) ? 0.7 : 0;
+    ex.setValue(k, ex.getValue(k) + (target - ex.getValue(k)) * Math.min(1, dt * 6));
+  }
+  // моргание
+  if (t > nextBlink) { blinkT = 0; nextBlink = t + 2 + Math.random() * 3; }
+  if (blinkT >= 0) { blinkT += dt; ex.setValue('blink', Math.sin(Math.min(blinkT / 0.18, 1) * Math.PI)); if (blinkT > 0.18) blinkT = -1; }
+  // рот: пока говорит, быстро меняем гласные
+  VOW.forEach((v) => ex.setValue(v, 0));
+  if (speaking) ex.setValue(VOW[Math.floor(t * 9) % 5], 0.25 + 0.5 * Math.abs(Math.sin(t * 14)));
+  // лёгкое «дыхание» и покачивание головы
+  const head = vrm.humanoid.getNormalizedBoneNode('head');
+  head.rotation.y = Math.sin(t * 0.6) * 0.06;
+  head.rotation.z = Math.sin(t * 0.45) * 0.03;
+  vrm.humanoid.getNormalizedBoneNode('spine').rotation.x = Math.sin(t * 1.2) * 0.012;
+  vrm.update(dt);
+  renderer.render(scene, camera);
+});
+
+// ---- Озвучка ----
+function speak(text, emo) {
+  $('sub').lastElementChild.textContent = text;
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = 'ru-RU';
+  const ru = speechSynthesis.getVoices().find((v) => v.lang.startsWith('ru'));
+  if (ru) u.voice = ru;
+  u.onstart = () => { speaking = true; emotion = emo; };
+  u.onend = u.onerror = () => { speaking = false; };
+  speechSynthesis.speak(u);
+}
+function unlockAudio() { speechSynthesis.speak(new SpeechSynthesisUtterance('')); } // нужно для iPhone
+
+// ---- Связь с сервером ----
+let sock;
+function connect() {
+  sock = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
+  sock.onopen = () => setStatus('Сервер на связи');
+  sock.onclose = () => { setStatus('Нет связи, переподключаюсь…'); setTimeout(connect, 2000); };
+  sock.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.type === 'status') setStatus(m.text);
+    if (m.type === 'say') {
+      $('sub').innerHTML = '<small></small><b></b>';
+      $('sub').firstElementChild.textContent = m.q ? m.user + ': ' + m.q : m.user;
+      speak(m.text, m.emotion);
+    }
+  };
+}
+connect();
+$('go').onclick = () => {
+  unlockAudio();
+  const u = $('nick').value.trim().replace('@', '');
+  if (sock && sock.readyState === 1) { sock.send(JSON.stringify({ type: 'connect', username: u })); setStatus('Подключаюсь к @' + u + '…'); }
+};
+$('test').onclick = () => { unlockAudio(); sock.send(JSON.stringify({ type: 'test', text: 'Привет! Как тебя зовут?' })); };
+</script>
+</body>
+</html>
